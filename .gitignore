@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.wrangler/
+.dev.vars*
+!.dev.vars.example
+.env*
+artifacts/
+public/vendor/
+*.log
+.DS_Store

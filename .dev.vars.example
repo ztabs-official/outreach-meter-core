@@ -1,0 +1,2 @@
+API_TOKEN=synthetic-local-only-change-me-987654321
+DASHBOARD_USERS='[{"email":"demo@example.test","workspace":"default","salt":"outreach-meter-local-example-001","hash":"247ece537f2a1ee4c193f6f01987b639af672e1060f37d4c200faa4337cf9545"}]'

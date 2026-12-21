@@ -1,0 +1,204 @@
+/* Dashboard sign-in and account access */
+.public-page {
+  --green: #07644c;
+  --forest: #122f27;
+  --milk: #faf9f3;
+  background: var(--milk);
+  color: var(--forest);
+  font-size: 16px;
+  min-height: 100svh;
+  letter-spacing: -0.012em;
+}
+.public-page a {
+  text-decoration: none;
+  font-weight: 600;
+}
+.public-page a:not(.btn, .brand):hover {
+  text-decoration: underline;
+  text-underline-offset: 5px;
+}
+.public-page .btn:not(.small) {
+  min-height: 48px;
+  font-size: 15px;
+  padding: 0 21px;
+  border-radius: 10px;
+  gap: 14px;
+}
+.public-page .btn.primary {
+  background: var(--forest);
+  border-color: var(--forest);
+}
+.public-page .btn.primary:hover {
+  background: var(--green);
+}
+.public-page .brand {
+  color: var(--forest);
+  font-weight: 750;
+  font-size: 21px;
+  letter-spacing: -0.055em;
+}
+.public-page .brand b {
+  color: var(--green);
+  font-weight: 550;
+}
+.public-page .mark {
+  width: 34px;
+  height: 34px;
+}
+.public-page h1,
+.public-page h2 {
+  font-weight: 680;
+  letter-spacing: -0.062em;
+  line-height: 1.03;
+  text-wrap: initial;
+}
+.flight {
+  display: block;
+  width: 100%;
+  fill: none;
+}
+.account-form p {
+  color: var(--ink-2);
+  line-height: 1.6;
+}
+.account-form a:not(.btn) {
+  color: var(--green);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.account {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 16px;
+}
+.account-main {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  justify-content: center;
+  align-items: center;
+  padding: 24px clamp(22px, 4vw, 64px);
+  gap: 48px;
+}
+.account-form {
+  width: min(100%, 386px);
+  align-self: center;
+}
+.account-form h1 {
+  font-size: clamp(40px, 4vw, 52px);
+}
+.account-form p {
+  margin-top: 12px;
+}
+.account-form label,
+.pass-row {
+  display: block;
+  margin: 24px 0 8px;
+  font-size: 14px;
+}
+.pass-row,
+.divider {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+.pass-row label {
+  margin: 0;
+}
+.pass-row a {
+  font-size: 13px;
+}
+.account-form input:is([type="email"], [type="password"], [type="text"]) {
+  width: 100%;
+  height: 50px;
+  padding: 0 14px;
+  border: 1px solid #a6afa7;
+  border-radius: 9px;
+  background: white;
+  font-size: 16px;
+}
+.account-form input#password {
+  padding-right: 56px;
+}
+.pass-entry {
+  position: relative;
+}
+.pass-entry button {
+  position: absolute;
+  inset: 0 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 48px;
+  border: 0;
+  color: var(--ink-2);
+  background: none;
+}
+.pass-entry button[aria-pressed="true"] {
+  color: var(--green);
+}
+.account-form .btn:not(.small) {
+  width: 100%;
+  margin-top: 24px;
+}
+.account-form p[role="alert"] {
+  font-size: 14px;
+  color: var(--danger);
+}
+.divider {
+  margin: 20px 0;
+  color: var(--ink-3);
+  font-size: 13px;
+}
+.divider:before,
+.divider:after {
+  content: "";
+  height: 1px;
+  background: #dadfd6;
+  flex: 1;
+}
+.account-form .divider + .btn {
+  margin-top: 0;
+}
+.account aside {
+  background:
+    radial-gradient(#2f8f6922 0.9px, transparent 1px) 0 0/12px 12px,
+    #ccecd9;
+  border-radius: 22px;
+  display: grid;
+  place-items: center;
+  text-align: center;
+  padding: 36px;
+}
+.account aside > div {
+  width: min(100%, 480px);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .paper-plane {
+    animation: glide 0.85s cubic-bezier(0.15, 0.75, 0.26, 1) both;
+  }
+  @keyframes glide {
+    from {
+      opacity: 0;
+      transform: translate(-42px, 22px);
+    }
+  }
+}
+@media (max-width: 800px) {
+  .account {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 6vw;
+    gap: 20px;
+  }
+  .account-main {
+    width: min(100%, 386px);
+    padding: 0;
+    gap: 48px;
+  }
+  .account aside {
+    display: none;
+  }
+}
