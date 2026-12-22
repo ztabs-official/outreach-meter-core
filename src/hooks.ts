@@ -1,13 +1,19 @@
-import { destination, sign, check, type Scope } from "./common.ts";
+import { destination, sign, check, Problem, type Scope } from "./common.ts";
+
+export function webhookEndpoint(hook: NonNullable<Scope["hook"]>) {
+  try {
+    const endpoint = destination(hook.url);
+    check(!endpoint.hash && hook.secret?.length >= 32);
+    return endpoint;
+  } catch (error) {
+    if (!(error instanceof Problem)) throw error;
+    throw new Problem(503, "Invalid webhook configuration");
+  }
+}
 
 export async function deliver(hook: NonNullable<Scope["hook"]>, event: object) {
   // Only operator-configured endpoints. Never follow a destination supplied by the receiver.
-  const endpoint = destination(hook.url);
-  check(
-    !endpoint.hash && hook.secret.length >= 32,
-    500,
-    "Invalid hook configuration",
-  );
+  const endpoint = webhookEndpoint(hook);
   const time = String(Math.floor(Date.now() / 1000));
   const body = JSON.stringify(event);
   const signature = await sign(hook.secret, time + "." + body);

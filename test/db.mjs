@@ -7,6 +7,7 @@ export function database(extra = []) {
   for (const file of [
     new URL("../migrations/0001_meter.sql", import.meta.url),
     new URL("../migrations/0002_sessions.sql", import.meta.url),
+    new URL("../migrations/0003_retained.sql", import.meta.url),
     ...extra,
   ])
     db.exec(readFileSync(file, "utf8"));

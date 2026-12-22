@@ -1,32 +1,160 @@
 # Deployment and operations
 
-The repository runs locally by default. Nothing in the build applies remote migrations or deploys a Worker.
+A deployed copy is one Cloudflare Worker and one D1 database in your own Cloudflare account. The Worker serves the API and dashboard on `APP_ORIGIN` and the tracking image and links on `TRACK_ORIGIN`, which can be the same hostname. There is no other server, queue or scheduled job.
 
-## Operator checklist
+Nothing in this repository deploys a Worker or applies remote migrations on its own. Every remote step below is a command you run.
 
-1. Use a dedicated D1 database and Worker. Set database_name and database_id in wrangler.jsonc to your own values. Keep separate configurations and secrets for each environment. Review the SQL in migrations/ and back up existing data before applying migrations. The D1 binding must be DB.
-2. Set APP_ORIGIN and TRACK_ORIGIN to canonical HTTPS origins without trailing slashes. For a single hostname use the same value. To bind your own tracking name independently, attach it to this Worker in your Cloudflare zone, confirm DNS and certificate readiness and set TRACK_ORIGIN accordingly. Keep run_worker_first enabled. Serve API and dashboard only on APP_ORIGIN. Disable caching for the API and public tracking paths. Changing the tracking origin invalidates old URLs.
-3. Set SITE_HOSTS to a comma-separated list of exact, lowercase owned site hostnames without spaces or leave it empty. Direct mode requires the site integration in docs/api.md.
-4. Generate a unique, high-entropy API_TOKEN, for example with `openssl rand -hex 32`. Store it as a Worker secret. Never ship the development key. Use secret injection for agents. Provision browser users separately as described below. Rotate on suspected disclosure and update all clients.
-5. Leave notifications off by default. To enable them, set WEBHOOK_URL to an operator-controlled public HTTPS URL and WEBHOOK_SECRET to an independent random secret of at least 32 characters. Use a receiver with stable trusted DNS. No user-supplied hosts. Reject private routing at the egress boundary. The URL validator excludes literal IPs, local suffixes, credentials and nonstandard ports. It does not pin DNS answers. Never put secrets in URL parameters.
-6. Run local tests, build and review the dry run. For an authorized rollout, provision the database, apply remote D1 migrations, configure secrets and publish the Worker with its assets. Use Cloudflare's D1 migration and Worker deployment tooling for the target environment. This project provides no automatic publishing step.
+You need a Cloudflare account, this directory with `npm ci` already run, and Wrangler signed in with `npx wrangler login`. Check that Wrangler is pointed at the account you intend before running any remote command.
+
+## 1. Create the database
+
+```sh
+npx wrangler d1 create outreach-meter
+```
+
+Copy the `database_id` it prints into `d1_databases` in `wrangler.jsonc`, and set `database_name` to the name you used. Keep the binding name `DB`. Use a separate database and Worker for each environment, such as staging and production.
+
+## 2. Set your addresses
+
+Replace the loopback values in `vars` in `wrangler.jsonc`.
+
+```jsonc
+"vars": {
+  "APP_ORIGIN": "https://meter.example",
+  "TRACK_ORIGIN": "https://go.example",
+  "SITE_HOSTS": ""
+}
+```
+
+| Setting | What it holds |
+| --- | --- |
+| `APP_ORIGIN` | The HTTPS origin for the API and dashboard, with no path or trailing slash. A `workers.dev` address works. |
+| `TRACK_ORIGIN` | The HTTPS origin used in tracking URLs. Use the same value as `APP_ORIGIN` for a single hostname. |
+| `SITE_HOSTS` | Comma-separated exact, lowercase hostnames of your own websites that may report visits from direct links. Leave it empty if you don't use direct links. |
+
+Choose `TRACK_ORIGIN` before you send real email. Every tracking URL contains it, and the Worker only answers URLs issued for its current value. Changing it later breaks the links and images in every email already sent.
+
+To keep `npm run dev` working after this change, add the loopback values to your existing `.dev.vars` without replacing its other lines. Values in `.dev.vars` override `vars` during local development.
+
+```sh
+APP_ORIGIN=http://127.0.0.1:8787
+TRACK_ORIGIN=http://127.0.0.1:8787
+SITE_HOSTS=studio.example
+```
+
+## 3. Set the API token
+
+Generate a token and save it in your password manager or secret store first, because Cloudflare cannot show it to you again.
+
+```sh
+openssl rand -hex 32
+npx wrangler secret put API_TOKEN
+```
+
+Paste the token when Wrangler asks for it. Over HTTPS the Worker answers API requests with 503 until `API_TOKEN` differs from the public example in `.dev.vars.example`. Anyone holding the token can read and delete all tracking data, so give it to agents through a secret store as shown in [agent integration](agents.md).
 
 ## Dashboard access
 
-The root opens sign-in or the authenticated dashboard. The synthetic example at /demo is public. The dashboard reads from the authenticated API. There is no public registration or email delivery. A workspace administrator provisions access and handles password resets.
+The dashboard at `APP_ORIGIN` opens the sign-in page or, when signed in, the dashboard. A sample dashboard with synthetic data is public at `/demo`. There is no public registration or password reset email. You create and reset logins yourself.
 
-1. Apply migration 0002_sessions.sql. From the source directory, run `node scripts/dashboard-user.mjs operator@example.test` in a private terminal, substituting the operator's login email. The script generates a random password and prints it once to standard error. Store it in a password manager. Do not use a mailbox password or record terminal output.
-2. Store the JSON array printed to standard output in the DASHBOARD_USERS Worker secret. Combine records into one array with unique lowercase login emails. Use workspace `default`. The record holds a salt and PBKDF2-SHA256 verifier. The example account is rejected outside loopback. An empty list leaves browser sign-in disabled.
-3. To reset access, generate a new record and replace the old one. Remove an entry to disable it. Changing an account invalidates its sessions on the next request. Keep other entries intact when rotating. Share passwords through a secure channel.
+1. In a private terminal, run the account script with the person's login email.
 
-POST /auth/login accepts email and password as JSON and returns an HttpOnly, SameSite=Strict session cookie with an eight-hour lifetime. HTTPS adds Secure and a host-only prefix. GET /auth/session returns sign-in status. POST /auth/logout deletes the session and clears the cookie. Requests using browser credentials require the X-Meter-UI header set to 1. Mutations require the configured Origin. The browser may read reports, inspect messages and prepare previews. Reporting sends and replies or deleting message data requires an agent credential.
+   ```sh
+   node scripts/dashboard-user.mjs operator@example.test
+   ```
 
-D1 stores digests of session identifiers and account records, plus a temporary digest of the source address for the sign-in limit of 20 attempts per five minutes. Expired records are ignored and pruned during login. Apply edge rate limits too. Keep login payloads, cookies, configuration and CLI output out of logs.
+   It prints a random password once to stderr and a JSON array to stdout. Save the password in a password manager and share it through a secure channel. Never reuse a mailbox password.
+
+2. Store the JSON array as the `DASHBOARD_USERS` secret with `npx wrangler secret put DASHBOARD_USERS`. For several people, combine their records into one array with unique lowercase emails, each with workspace `default`.
+
+3. Keep a private copy of the current array, for example in your password manager. Cloudflare cannot show secret values, and you need the array to add, reset or remove a person later.
+
+To reset a password, generate a new record for that email and replace the old one in the array. To remove access, delete the record. Either change ends that person's sessions on their next request and leaves everyone else signed in. With an empty or missing `DASHBOARD_USERS`, browser sign-in is off. The example login from `.dev.vars.example` is refused anywhere except 127.0.0.1.
+
+Sessions last eight hours in an HttpOnly, SameSite=Strict cookie, which is Secure and host-only over HTTPS. A signed-in browser can read reports, inspect emails and prepare previews. Marking emails sent, recording replies and deleting data need the API token. Browser requests must carry the `X-Meter-UI: 1` header, and changes must come from `APP_ORIGIN`.
+
+Sign-in allows 20 attempts per source address in five minutes. The database stores digests of session IDs, a digest of the source address for that limit, and no passwords. Add Cloudflare rate limiting on `/auth/login` as well.
+
+## 4. Optional webhooks
+
+Webhooks are off while `WEBHOOK_URL` is unset. When it is set, Outreach Meter posts each confirmed send, reply, positive reply, open, click, visit and conversion to one HTTPS endpoint you control, signed with `WEBHOOK_SECRET`.
+
+```sh
+npx wrangler secret put WEBHOOK_URL
+openssl rand -hex 32
+npx wrangler secret put WEBHOOK_SECRET
+```
+
+Save the webhook secret for your receiver before pasting it. It must be at least 32 characters. If `WEBHOOK_URL` is set and the URL is invalid or the secret is missing or too short, every authenticated `/v1` request returns 503 with `Invalid webhook configuration` until you fix it. Tracking URLs keep working. The URL must use HTTPS with a DNS hostname, no port, no credentials and no fragment, and should carry no secrets in its query. These checks do not pin DNS answers, so point it at a hostname whose DNS you control. Delivery is a single attempt with a five-second timeout, and failures are only logged. Treat webhooks as a prompt to fetch fresh data from the API. The [HTTP API reference](api.md) explains how to verify the signature.
+
+## 5. Apply the schema and deploy
+
+Review the SQL in `migrations/`, then build and deploy.
+
+```sh
+npm run build
+npx wrangler d1 migrations apply DB --remote
+npx wrangler deploy
+```
+
+`npm run build` generates the dashboard's font and icon files in `public/vendor/`, type checks the Worker and runs a deployment dry run. Wrangler asks you to confirm before it applies migrations.
+
+Keep `run_worker_first` enabled in `wrangler.jsonc`. The Worker sends `no-store` on API and tracking responses. If you add Cloudflare cache rules in front of it, exclude the API, `/auth/`, `/p/`, `/c/` and `/site/` paths.
+
+## Tracking on your own domain
+
+To serve tracking URLs from a name such as `go.example`, add it to this Worker as a custom domain in your Cloudflare zone. When DNS and the certificate are ready, set `TRACK_ORIGIN` to `https://go.example` and deploy again. Only do this before real sends, or accept that earlier links stop working. The API and dashboard keep answering only on `APP_ORIGIN`.
+
+## Check the deployment
+
+Point the CLI at your copy with the new token, as in [agent integration](agents.md), and run through these.
+
+1. `GET /v1/setup` with the token returns your `TRACK_ORIGIN` as `tracker`.
+2. `prepare` for a test reference returns links and a pixel on your tracking origin.
+3. After `sent`, opening the pixel URL in a browser and following a tracked link adds an open and a click to `activity`. Use `curl -sI` rather than `curl -L` to see the 302 without following it.
+4. A request with no token and a request with the example token both get 401. A request for the API on the tracking hostname gets 404 when the two origins differ.
+5. You can sign in to the dashboard and see the test campaign.
+6. `DELETE /v1/messages/{ref}` for the test reference succeeds, and reading it afterwards returns 404.
+
+Repeat this after any configuration change.
 
 ## Operations
 
-- Test a synthetic preview, sent transition, public GET without following redirects, reply and delete after a configuration change. Check that the wrong hostname and invalid credentials fail. Watch D1 latency, error counts, hook failures and event growth.
-- Use edge rate limits and abuse controls for public endpoints and API authentication. Public IDs are unguessable capabilities, but a holder can replay them. Restrict access to the preparation API to prevent redirect abuse. The default retained message ceiling is one million. Aggregate queries scan selected messages and events. Benchmark your expected volume, especially all-time views.
-- D1 stores opaque identifiers, timestamps, assigned arms, original destination URLs, random tracker tokens, outcome flags and event classifications. There are no raw IP or user-agent columns. Infrastructure logs may still contain request metadata. Minimize request logging and retention, including website and webhook logs. Use generic URLs. Choose an appropriate deletion schedule and issue DELETE per reference from the local ledger. Deletion removes live rows. Handle downstream copies and backups separately.
-- Keep the experiment seed with the database. Before a migration, test restoring a backup and retain a compatible Worker version. On failure stop writes, restore a compatible schema and code pair, then reconcile from the local send ledger. Never resend based on missing telemetry. Unconfirmed previews, late confirmations and blocked tracking can undercount activity.
-- Notifications are best effort. For reliable downstream processing poll and reconcile message state. No delivery queue or mailbox integration is included.
+### Rate limits and abuse
+
+Tracking URLs are unguessable, but anyone who has one can request it again and add events. Add Cloudflare rate limiting in front of `/p/`, `/c/`, `/site/`, `/auth/login` and `/v1/`. Only your agents should hold the token, because `prepare` can create redirects to any public HTTPS URL. Redirect destinations are not checked against reputation lists.
+
+### Capacity
+
+A deployed copy keeps at most one million emails. At that point `prepare` returns 429 until you delete references. Stats queries scan the selected emails and their events, so all-time views get slower as data grows. Test with your expected volume and watch D1 query latency, error counts and the size of the events table.
+
+### Data, logs and deletion
+
+D1 stores references, campaign and prospect IDs, timestamps, assigned groups, destination URLs, random tracking tokens, reply outcomes and event types. It has no columns for IP addresses, user agents or email content. Cloudflare request logs, your website's logs and your webhook receiver can still hold request details, so keep their logging and retention to what you need.
+
+Choose how long to keep data. To delete an email, call `DELETE /v1/messages/{ref}`, which removes its events, disables its tracking URLs and removes it from stats. Deletion does not reach backups, exports or webhook copies, so clean those separately. Never reuse a deleted reference.
+
+### Backups and upgrades
+
+D1 Time Travel can restore the database to an earlier point, and `npx wrangler d1 export outreach-meter --remote --output backup.sql` writes a SQL copy. The experiment assignment key is stored in the database, so a restore must include it for groups to stay stable.
+
+To upgrade to a new release, apply its migrations before you deploy its Worker.
+
+1. Take a backup, test restoring it and note the current Worker version so you can return to it with `npx wrangler rollback`.
+2. Review the new files in `migrations/`, then run `npx wrangler d1 migrations apply DB --remote`.
+3. Run `npm run build`, then `npx wrangler deploy`.
+4. Run the checks in [Check the deployment](#check-the-deployment).
+
+This order matters for `migrations/0003_retained.sql`. It creates a per-workspace message counter, fills it once by counting the emails already stored and keeps it current on every insert and delete. A Worker from this release reads that counter in `prepare`, so deploying the Worker first makes `prepare` fail until the migration runs. The backfill counts every stored email in one statement, so on a large database apply it at a quiet time. A Worker from an earlier release still runs against the migrated database, which keeps `npx wrangler rollback` available.
+
+If an upgrade fails, stop sending prepared emails, restore a matching database and Worker pair, then compare against your own send records. Never resend email to fill gaps in tracking data.
+
+### Rotating secrets
+
+| Secret | Effect of rotating |
+| --- | --- |
+| `API_TOKEN` | Every agent and script needs the new value. Emails already sent keep working because tracking URLs carry no token. Rotate immediately if you suspect a leak. |
+| `WEBHOOK_SECRET` | Update your receiver at the same time, or it rejects events signed with the new secret. |
+| A `DASHBOARD_USERS` record | Ends that person's sessions. Other records are unaffected. |
+| `APP_ORIGIN` | Ends every dashboard session. Agents need the new `METER_URL`. |
+| `TRACK_ORIGIN` | Breaks tracking in every email already sent. Avoid changing it. |

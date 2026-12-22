@@ -63,6 +63,10 @@ export async function call(name, args) {
     base.password
   )
     throw Error("Use HTTPS or local loopback");
+  if (base.pathname !== "/" || base.search || base.hash)
+    throw Error(
+      "Set METER_URL to the API origin without a path, query or fragment",
+    );
   const key = process.env.METER_TOKEN;
   if (!key) throw Error("Set METER_TOKEN");
   const read = name === "activity" || name === "stats";
@@ -80,7 +84,7 @@ export async function call(name, args) {
   };
   if (name === "prepare") {
     const hostname = data.hostname ?? process.env.METER_HOST;
-    if (hostname) headers["Meter-Host"] = hostname;
+    if (hostname) headers["Meter-Host"] = hostname.toLowerCase();
     delete data.hostname;
   }
   const res = await fetch(url, {
@@ -98,7 +102,18 @@ export async function call(name, args) {
     redirect: "error",
     signal: AbortSignal.timeout(15000),
   });
-  const result = await res.json();
-  if (!res.ok) throw Error(res.status + " " + result.error);
+  let result;
+  try {
+    result = await res.json();
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    throw Error(
+      `HTTP ${res.status}: expected a JSON response from the tracking API`,
+    );
+  }
+  if (!res.ok)
+    throw Error(
+      res.status + " " + (result?.error || "Tracking API request failed"),
+    );
   return result;
 }

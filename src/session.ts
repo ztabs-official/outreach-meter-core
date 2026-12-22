@@ -1,4 +1,12 @@
-import { check, digest, input, json, token, type Env } from "./common.ts";
+import {
+  check,
+  digest,
+  input,
+  json,
+  Problem,
+  token,
+  type Env,
+} from "./common.ts";
 
 type User = { email: string; workspace: string; salt: string; hash: string };
 const lifetime = 8 * 60 * 60;
@@ -6,14 +14,24 @@ const invalid = "Email or password is incorrect.";
 const exampleSalt = "outreach-meter-local-example-001";
 
 function users(env: Env): User[] {
-  const accounts: User[] = JSON.parse(env.DASHBOARD_USERS || "[]");
+  let accounts: unknown;
+  try {
+    accounts = JSON.parse(env.DASHBOARD_USERS || "[]");
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    throw new Problem(503, "Invalid dashboard configuration");
+  }
+  check(Array.isArray(accounts), 503, "Invalid dashboard configuration");
   const seen = new Set<string>();
   for (const user of accounts) {
     check(
-      typeof user.email === "string" &&
+      user &&
+        typeof user.email === "string" &&
         user.email === user.email.toLowerCase() &&
         !seen.has(user.email) &&
         typeof user.workspace === "string" &&
+        typeof user.hash === "string" &&
+        typeof user.salt === "string" &&
         /^[a-f0-9]{64}$/.test(user.hash) &&
         (/^[a-f0-9]{32}$/.test(user.salt) ||
           (user.salt === exampleSalt &&

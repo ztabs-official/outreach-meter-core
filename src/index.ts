@@ -1,4 +1,5 @@
 import { api, track } from "./meter.ts";
+import { webhookEndpoint } from "./hooks.ts";
 import { auth, browserWorkspace } from "./session.ts";
 import {
   assets,
@@ -49,6 +50,7 @@ export default {
           );
         }
         const requested = req.headers.get("Meter-Host");
+        if (scope.hook) webhookEndpoint(scope.hook);
         check(
           requested === null ||
             host(requested) === new URL(scope.origin).hostname,

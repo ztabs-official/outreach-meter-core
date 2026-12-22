@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { call as cli } from "../bin/client.mjs";
 import worker from "../src/index.ts";
 import { deliver } from "../src/hooks.ts";
 import { database, client, dashboard } from "./db.mjs";
@@ -20,6 +23,141 @@ const data = {
   links: [{ url: "https://one.example/a" }, { url: "https://two.example/b" }],
 };
 const msg = "/v1/messages/r";
+test("the API reference prepare example returns the documented links and state", async (t) => {
+  const reference = readFileSync(
+    new URL("../docs/api.md", import.meta.url),
+    "utf8",
+  );
+  const samples = [...reference.matchAll(/```json\n([\s\S]*?)\n```/g)].map(
+    (match) => JSON.parse(match[1]),
+  );
+  const input = samples.find((sample) => sample.links?.[0]?.url);
+  const expected = samples.find((sample) => sample.state === "preview");
+  assert.ok(
+    input && expected,
+    "Include a prepare request and response in docs/api.md",
+  );
+  const { env, call } = fixture();
+  env.SITE_HOSTS = "studio.example";
+  t.mock.method(Date, "now", () => expected.created);
+  const prepared = await call("/v1/prepare", "POST", input);
+  const token = new URL(prepared.links[0]).pathname
+    .split("/")
+    .pop()
+    .split("-")[0];
+  const documented = new URL(expected.links[0]).pathname
+    .split("/")
+    .pop()
+    .split("-")[0];
+  assert.match(prepared.pixel, /^https:\/\/go\.example\/p\/[a-f0-9]{32}\.gif$/);
+  assert.deepEqual(prepared, {
+    ...expected,
+    pixel: prepared.pixel,
+    links: expected.links.map((link) => link.replaceAll(documented, token)),
+  });
+});
+
+test("capacity migration backfills existing tenants and follows inserts and deletes", () => {
+  const db = new DatabaseSync(":memory:");
+  const migrate = (file) =>
+    db.exec(
+      readFileSync(new URL("../migrations/" + file, import.meta.url), "utf8"),
+    );
+  migrate("0001_meter.sql");
+  const insert = db.prepare(
+    "INSERT INTO messages(id,tenant,ref,campaign,mode,arm,origin,links,created) VALUES(?,?,?,'x','full','full','https://go.example','[]',1)",
+  );
+  insert.run("a", "one", "a");
+  insert.run("b", "one", "b");
+  insert.run("c", "two", "c");
+  migrate("0002_sessions.sql");
+  migrate("0003_retained.sql");
+  const counts = () =>
+    db
+      .prepare("SELECT total FROM retained_messages ORDER BY tenant")
+      .all()
+      .map((row) => row.total);
+  assert.deepEqual(counts(), [2, 1]);
+  db.exec("DELETE FROM messages WHERE tenant='one'");
+  insert.run("d", "two", "d");
+  assert.deepEqual(counts(), [0, 2]);
+  db.close();
+});
+
+test("a recording failure cannot break a resolved redirect or report a successful site event", async (t) => {
+  const { env, call } = fixture();
+  const log = t.mock.method(console, "error", () => {});
+  const prepared = await call("/v1/prepare", "POST", {
+    ...data,
+    links: [data.links[0], { url: "https://site.example/page", direct: true }],
+  });
+  await call(msg + "/sent", "POST", {});
+  env.DB.prepare(
+    "CREATE TRIGGER reject_event BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT,'write failed'); END",
+  ).run();
+  const res = await call(prepared.links[0], "GET", undefined, 302);
+  assert.equal(res.headers.get("location"), data.links[0].url);
+  assert.equal(
+    (await call(prepared.pixel)).headers.get("content-type"),
+    "image/gif",
+  );
+  const code = new URL(prepared.links[1]).searchParams.get("om");
+  await call(
+    env.TRACK_ORIGIN + "/site/" + code,
+    "POST",
+    { event: "visit" },
+    500,
+    { Origin: "https://site.example" },
+  );
+  assert.deepEqual(
+    log.mock.calls
+      .filter(
+        ({ arguments: args }) => args[0] === "Tracking event write failed",
+      )
+      .map(({ arguments: args }) => args[1]),
+    ["click", "open"],
+  );
+  assert.deepEqual((await call(msg)).events, []);
+});
+
+test("configuration errors and unsupported API methods have actionable status codes", async () => {
+  const { env, call } = fixture();
+  for (const path of ["/v1/stats", "/v1/setup"])
+    await call(path, "POST", {}, 405);
+  await call("/v1/prepare", "GET", undefined, 405);
+  env.WEBHOOK_URL = "https://events.example/receive";
+  await call("/v1/setup", "GET", undefined, 503);
+  env.WEBHOOK_SECRET = "s".repeat(32);
+  assert.equal((await call("/v1/setup")).webhook, true);
+  const { fetchPage, credentials } = dashboard(worker, env);
+  for (const broken of ["{", "null", "[null]"]) {
+    env.DASHBOARD_USERS = broken;
+    assert.equal(
+      (await fetchPage("/auth/login", "POST", credentials)).status,
+      503,
+    );
+  }
+});
+
+test("CLI and MCP retain the HTTP status when an upstream response isn't JSON", async (t) => {
+  const saved = { ...process.env };
+  t.after(() => {
+    for (const k of ["METER_URL", "METER_TOKEN"])
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+  });
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async () => new Response("<html>Unavailable</html>", { status: 502 }),
+  );
+  process.env.METER_TOKEN = "local-cli-example-token-only";
+  process.env.METER_URL = "https://api.example/v1";
+  await assert.rejects(cli("stats", {}), /API origin/);
+  process.env.METER_URL = "https://api.example";
+  await assert.rejects(cli("stats", {}), /HTTP 502: expected a JSON response/);
+});
+
 test("authentication, input boundary and retry conflicts", async () => {
   const { env, call } = fixture();
   await client(worker, env, "x".repeat(30))("/v1/stats", "GET", undefined, 401);
@@ -112,7 +250,7 @@ test("no preview pollution, immutable destinations, unique signals, monotonic ou
   assert.equal(env.DB.prepare("SELECT COUNT(*) n FROM events").first("n"), 0);
 });
 test("direct website reports require enrollment, origin and explicit event", async () => {
-  const { call } = fixture();
+  const { env, call } = fixture();
   const m = await call("/v1/prepare", "POST", {
     ...data,
     links: [{ url: "https://site.example/page", direct: true }],
@@ -124,6 +262,23 @@ test("direct website reports require enrollment, origin and explicit event", asy
   await call(site, "POST", { event: "visit" }, 403);
   await call(site, "OPTIONS", undefined, 204, headers);
   await call(site, "POST", { event: "unknown" }, 400, headers);
+  for (const origin of ["https://site.example", "https://other.example"]) {
+    const res = await worker.fetch(
+      new Request(site, {
+        method: "POST",
+        headers: { Origin: origin, "Content-Type": "application/json" },
+        body: JSON.stringify({ event: "unknown" }),
+      }),
+      env,
+      {},
+    );
+    const enrolled = origin === headers.Origin;
+    assert.equal(res.status, enrolled ? 400 : 403);
+    assert.equal(
+      res.headers.get("Access-Control-Allow-Origin"),
+      enrolled ? origin : null,
+    );
+  }
   await call(msg + "/sent", "POST");
   await call(site, "POST", { event: "visit" }, 204, headers);
   await call(site, "POST", { event: "conversion" }, 204, headers);

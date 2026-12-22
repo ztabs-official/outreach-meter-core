@@ -6,6 +6,7 @@ import {
   sign,
   token,
   json,
+  handle,
   input,
   Problem,
 } from "./common.ts";
@@ -111,7 +112,7 @@ async function prepare(req: Request, db: D1Database, s: Scope) {
   await db
     .prepare(
       `INSERT INTO messages (id,tenant,ref,campaign,prospect,mode,arm,origin,links,pixel,click,created)
- SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE (SELECT count(*) FROM messages WHERE tenant=?) < ?
+ SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT total FROM retained_messages WHERE tenant=?), 0) < ?
  ON CONFLICT(tenant,ref) DO NOTHING`,
     )
     .bind(
@@ -170,6 +171,8 @@ export async function api(
     return analytics(db, s.tenant, u.searchParams);
   if (req.method === "POST" && path === "/v1/prepare")
     return prepare(req, db, s);
+  if (["/v1/setup", "/v1/stats", "/v1/prepare"].includes(path))
+    throw new Problem(405, "Unsupported method");
   const match = path.match(
     /^\/v1\/messages\/([a-zA-Z0-9_-]{1,80})(?:\/(sent|reply))?$/,
   );
@@ -256,7 +259,6 @@ export async function track(
   const link = c ? Number(c[3]) : null;
   const dest = link === null ? null : linksOf(m)[link];
   check(p || (dest && dest.direct === site), 404, "Unknown tracker");
-  let kind = p ? "open" : "click";
   const headers = new Headers({
     "Cache-Control": "private, no-store, max-age=0",
     "Referrer-Policy": "no-referrer",
@@ -275,17 +277,25 @@ export async function track(
     headers.set("Access-Control-Allow-Headers", "Content-Type");
     if (req.method === "OPTIONS")
       return new Response(null, { status: 204, headers });
-    check(req.method === "POST", 405, "POST required");
-    const data = await input(req, ["event"]);
-    check(
-      data.event === "visit" || data.event === "conversion",
-      400,
-      "Unknown event",
-    );
-    kind = data.event;
-  } else
-    check(req.method === "GET" || req.method === "HEAD", 405, "GET required");
-  if (m.sent && req.method !== "HEAD") {
+    // Only an enrolled and verified origin may read validation errors.
+    const response = await handle(async () => {
+      check(req.method === "POST", 405, "POST required");
+      const data = await input(req, ["event"]);
+      check(
+        data.event === "visit" || data.event === "conversion",
+        400,
+        "Unknown event",
+      );
+      if (m.sent) await record(m, data.event);
+      return new Response(null, { status: 204 });
+    });
+    headers.forEach((value, key) => response.headers.set(key, value));
+    return response;
+  }
+  check(req.method === "GET" || req.method === "HEAD", 405, "GET required");
+  if (m.sent && req.method !== "HEAD") await record(m, p ? "open" : "click");
+
+  async function record(message: Message, kind: string) {
     const ua = req.headers.get("User-Agent") || "";
     const suspected =
       !ua ||
@@ -298,19 +308,35 @@ export async function track(
       );
     const id = token(),
       at = Date.now();
-    await db
-      .prepare(
-        "INSERT INTO events(id,message,at,kind,suspected,link) VALUES(?,?,?,?,?,?)",
-      )
-      .bind(id, m.id, at, kind, +suspected, link)
-      .run();
-    notify(ctx, s, m.ref, m.campaign, id, kind, at, suspected, link);
+    // A valid destination should still open when an analytics write fails.
+    try {
+      await db
+        .prepare(
+          "INSERT INTO events(id,message,at,kind,suspected,link) VALUES(?,?,?,?,?,?)",
+        )
+        .bind(id, message.id, at, kind, +suspected, link)
+        .run();
+    } catch (error) {
+      if (site) throw error;
+      console.error("Tracking event write failed", kind, id);
+      return;
+    }
+    notify(
+      ctx,
+      s,
+      message.ref,
+      message.campaign,
+      id,
+      kind,
+      at,
+      suspected,
+      link,
+    );
   }
   if (p) {
     headers.set("Content-Type", "image/gif");
     return new Response(req.method === "HEAD" ? null : pixel, { headers });
   }
-  if (site) return new Response(null, { status: 204, headers });
   if (!dest) throw new Problem(404, "Unknown destination");
   headers.set("Location", destination(dest.url).href);
   return new Response(null, { status: 302, headers });
