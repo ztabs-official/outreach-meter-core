@@ -243,6 +243,10 @@ async function request(path, method = "GET", body, headers = {}) {
   } catch {
     throw Error("Unexpected response from the server (" + res.status + ").");
   }
+  if (res.status === 402 && document.body.dataset.account) {
+    location.replace("/account");
+    throw Error(data.error);
+  }
   if (res.status === 401 && path.startsWith("/v1/")) {
     location.replace("/login?expired");
     throw Error("Please sign in again.");
@@ -272,6 +276,8 @@ function header() {
   ).join("");
   const who = demo
     ? '<span class="ws is-demo"><span class="ws-dot"></span><span class="ws-name"><span class="long">Synthetic demo</span><span class="short">Demo</span></span></span>'
+    : document.body.dataset.account
+    ? '<a class="ws" href="/account">Account<span class="long"> and billing</span></a>'
     : `<span class="ws"><span class="ws-dot"></span><span class="ws-label">Workspace</span><span class="ws-name">${esc(setup.workspace)}</span></span>`;
   return `<a class="skip" href="#main">Skip to content</a>
 <header class="top"><div class="top-in">${brand}
@@ -1114,13 +1120,10 @@ app.addEventListener("submit", async (e) => {
   e.preventDefault();
   const box = form.querySelector("[role=alert]");
   box.hidden = true;
-  const credentials =
-    e.submitter?.name === "local"
-      ? { email: "demo@example.test", password: "local-preview" }
-      : {
-          email: form.elements.email.value.trim(),
-          password: form.elements.password.value,
-        };
+  const credentials = {
+    email: form.elements.email.value.trim(),
+    password: form.elements.password.value,
+  };
   const buttons = form.querySelectorAll("[type=submit]");
   buttons.forEach((b) => (b.disabled = true));
   try {
@@ -1203,6 +1206,10 @@ new ResizeObserver(() => {
 }).observe(app);
 async function start() {
   const path = location.pathname;
+  if (document.body.dataset.account && ["/account", "/signup", "/access"].includes(path)) {
+    const { accountPage } = await import("./account.js");
+    return accountPage(app, brand, request);
+  }
   if (path === "/demo") {
     document.title = "Interactive demo | Outreach Meter";
     return action("demo");

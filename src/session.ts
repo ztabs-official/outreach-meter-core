@@ -63,7 +63,7 @@ function response(env: Env, value: string) {
 }
 
 // Bind sessions to the current account record. Removing or rotating it revokes access.
-function identity(env: Env, user: User) {
+export function identity(env: Env, user: User) {
   return digest(
     JSON.stringify([
       env.APP_ORIGIN,
@@ -75,14 +75,17 @@ function identity(env: Env, user: User) {
   );
 }
 
-async function currentWorkspace(req: Request, env: Env) {
+export async function sessionIdentity(req: Request, env: Env) {
   const id = sessionId(req, env);
   if (!id || !/^[a-f0-9]{64}$/.test(id)) return;
-  const subject = await env.DB.prepare(
+  return env.DB.prepare(
     "SELECT identity_hash FROM browser_sessions WHERE id=? AND expires>?",
   )
     .bind(await digest(id), Date.now())
     .first<string>("identity_hash");
+}
+async function currentWorkspace(req: Request, env: Env) {
+  const subject = await sessionIdentity(req, env);
   if (!subject) return;
   for (const account of users(env))
     if ((await identity(env, account)) === subject) return account.workspace;
@@ -95,7 +98,7 @@ export async function browserWorkspace(req: Request, env: Env) {
   return workspace;
 }
 
-async function matches(password: string, user?: User) {
+export async function passwordHash(password: string, salt: string) {
   const encoder = new TextEncoder();
   const key = await crypto.subtle.importKey(
     "raw",
@@ -108,17 +111,22 @@ async function matches(password: string, user?: User) {
     {
       name: "PBKDF2",
       hash: "SHA-256",
-      salt: encoder.encode(user?.salt ?? exampleSalt),
+      salt: encoder.encode(salt),
       iterations: 100000,
     },
     key,
     256,
   );
+  return Array.from(new Uint8Array(bits), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+}
+async function matches(password: string, user?: User) {
+  const computed = await passwordHash(password, user?.salt ?? exampleSalt);
   const expected = user?.hash ?? "0".repeat(64);
   let diff = 0;
-  new Uint8Array(bits).forEach((b, i) => {
-    diff |= b ^ Number.parseInt(expected.slice(i * 2, i * 2 + 2), 16);
-  });
+  for (let i = 0; i < computed.length; i++)
+    diff |= computed.charCodeAt(i) ^ expected.charCodeAt(i);
   return diff === 0;
 }
 

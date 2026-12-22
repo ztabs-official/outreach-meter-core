@@ -17,7 +17,7 @@ npm run migrate
 npm run dev
 ```
 
-Open http://127.0.0.1:8787 and select **Continue as local user** to open the local D1 workspace at /dashboard. The equivalent synthetic login is `demo@example.test` with password `local-preview`. Use the sample settings only on loopback.
+Open http://127.0.0.1:8787 and sign in with `demo@example.test` with password `local-preview`. Use the sample settings only on loopback.
 
 The browser uses an eight-hour session. Refreshing keeps you signed in and signing out revokes the session. Agent credentials belong in the CLI and MCP environment. See [dashboard access](docs/deployment.md#dashboard-access) for provisioning and recovery. If upgrading a local installation, apply migrations and add the DASHBOARD_USERS line from .dev.vars.example to your existing local settings before restarting.
 

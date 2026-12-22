@@ -255,7 +255,10 @@ try {
     return route.continue();
   });
   await page.goto(base + "/login");
-  await page.getByRole("button", { name: "Continue as local user" }).click();
+  assert.equal(await page.getByText("Local preview").count(), 0);
+  await page.fill("#email", "demo@example.test");
+  await page.fill("#password", "local-preview");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await page
     .getByRole("heading", { name: "No confirmed sends in the last 14 days" })
     .waitFor();

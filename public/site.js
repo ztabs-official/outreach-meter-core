@@ -29,7 +29,6 @@ export const plane = `<svg class="flight" viewBox="0 0 560 430" aria-hidden="tru
 
 export function publicPage({ brand, icon, glyph, code }) {
   const path = location.pathname;
-  const local = location.hostname === "127.0.0.1" && location.protocol === "http:";
   const arrow = icon("arrow-right", 18);
   const help = path === "/access";
   document.title =
@@ -54,7 +53,7 @@ export function publicPage({ brand, icon, glyph, code }) {
     <button type="button" data-action="reveal" aria-label="Show password" aria-pressed="false" aria-controls="password">${glyph("eye", 20)}</button></div>
     <p role="alert" hidden></p>
     <button class="btn primary" type="submit">Sign in ${arrow}</button>
-    ${local ? '<div class="divider">Local preview</div><button type="submit" name="local" formnovalidate class="btn">Continue as local user</button>' : ""}
+    ${document.body.dataset.account ? '<p>New to Outreach Meter? <a href="/pricing/">Choose a plan</a></p>' : ""}
   </form>`
   }
   </div>
